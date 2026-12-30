@@ -5,6 +5,74 @@ const B0 = require('./B0.js');
 
 const Si = "https://www.kegg.jp";
 
+/**
+ * タイムアウト・指数バックオフリトライ・標準ヘッダ付きの fetch ヘルパー
+ * @param {string} url
+ * @param {RequestInit} [options]
+ * @param {number} [retries=4]
+ * @param {number} [baseDelayMs=2000]
+ * @returns {Promise<Response>}
+ */
+async function fetchWithRetry(url, options = {}, retries = 4, baseDelayMs = 2000) {
+    const DEFAULT_HEADERS = {
+        'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+            '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Accept:
+            'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
+    };
+
+    const mergedHeaders = new Headers(DEFAULT_HEADERS);
+    if (options.headers) {
+        const userHeaders = new Headers(options.headers);
+        for (const [key, value] of userHeaders.entries()) {
+            mergedHeaders.set(key, value);
+        }
+    }
+
+    const requestInit = { ...options, headers: mergedHeaders };
+    let lastError;
+
+    for (let attempt = 0; attempt <= retries; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20000);
+
+        try {
+            const res = await fetch(url, { ...requestInit, signal: controller.signal });
+
+            if (res.ok) return res;
+
+            const err = new Error(`HTTP ${res.status} ${res.statusText} (${url})`);
+            err.status = res.status;
+            // 5xx / 429 のみリトライ対象とし、その他の 4xx は即座に失敗させる
+            err.retryable = res.status >= 500 || res.status === 429;
+            throw err;
+        } catch (err) {
+            if (err.name === 'AbortError' || err.name === 'TimeoutError') {
+                err.message = `Request timed out after 20000ms (${url})`;
+                err.retryable = true;
+            } else if (err.retryable === undefined) {
+                err.retryable = true;
+            }
+
+            lastError = err;
+            if (!err.retryable || attempt === retries) break;
+
+            const waitMs = baseDelayMs * 2 ** attempt;
+            const causeInfo = err.cause ? ` (${err.cause.code || err.cause.message})` : '';
+            console.warn(
+                `[fetchWithRetry] attempt ${attempt + 1}/${retries} failed: ${err.message}${causeInfo} — retrying in ${waitMs}ms`
+            );
+            await new Promise(resolve => setTimeout(resolve, waitMs));
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    throw lastError;
+}
+
 function xA(n) {
     return n.replace(/[Ａ-Ｚａ-ｚ０-９]/g, r => String.fromCharCode(r.charCodeAt(0) - 65248))
             .replace(/[－―]/g, "-")
@@ -42,7 +110,7 @@ function xA(n) {
 
 async function fetchKotaroBadges() {
     console.log("Fetching Kotaro official badge list...");
-    const res = await fetch('https://www.kotaro.co.jp/iryou/product_list/');
+    const res = await fetchWithRetry('https://www.kotaro.co.jp/iryou/product_list/');
     const html = await res.text();
     const $ = cheerio.load(html);
     const map = {};
@@ -242,7 +310,7 @@ function zA(table, $) {
 async function fetchDetails(url, type) {
     console.log(`Fetching details for ${url}...`);
     const l = `${Si}/medicus-bin/${url}`;
-    const res = await fetch(l);
+    const res = await fetchWithRetry(l);
     const html = await res.text();
     const $ = cheerio.load(html);
     
@@ -272,7 +340,7 @@ async function fetchDetails(url, type) {
         if (d) {
             const h = `${Si}/medicus-bin/japic_med_product?id=${d[1]}`;
             try {
-                const m2 = await fetch(h);
+                const m2 = await fetchWithRetry(h);
                 const html2 = await m2.text();
                 const $2 = cheerio.load(html2);
                 $2("td.title, td").each((_, s) => {
@@ -373,7 +441,7 @@ async function main() {
     while (true) {
         console.log(`Fetching medical page ${page}...`);
         const url = `${Si}/medicus-bin/search_drug?search_keyword=%e5%b0%8f%e5%a4%aa%e9%83%8e%e6%bc%a2%e6%96%b9%e8%a3%bd%e8%96%ac&page=${page}`;
-        const res = await fetch(url);
+        const res = await fetchWithRetry(url);
         const html = await res.text();
         const $ = cheerio.load(html);
         
@@ -405,7 +473,7 @@ async function main() {
     while (true) {
         console.log(`Fetching OTC page ${page}...`);
         const url = `${Si}/medicus-bin/search_drug?display=otc&search_keyword=%e5%b0%8f%e5%a4%aa%e9%83%8e%e6%bc%a2%e6%96%b9%e8%a3%bd%e8%96%ac&page=${page}`;
-        const res = await fetch(url);
+        const res = await fetchWithRetry(url);
         const html = await res.text();
         const $ = cheerio.load(html);
         
